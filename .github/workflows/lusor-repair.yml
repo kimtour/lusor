@@ -1,0 +1,88 @@
+name: Lusor repair
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      proof:
+        description: Exercise only the isolated proof branch
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: lusor-repair-${{ inputs.proof || false }}
+  cancel-in-progress: false
+env:
+  PROOF: ${{ inputs.proof && 'true' || 'false' }}
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && (github.repository == 'kimtour/lusor' || github.repository == 'kimtour/phone-cli')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      head: ${{ steps.fix.outputs.head }}
+      tree: ${{ steps.fix.outputs.tree }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Load pinned Rust formatter
+        if: github.repository == 'kimtour/phone-cli'
+        run: rustup toolchain install 1.94.1 --profile minimal --component rustfmt
+      - name: Detect failures and prepare a validated candidate
+        id: fix
+        run: python3 .github/lusor-repair.py prepare
+      - name: Run driver regression and formatter tests
+        if: steps.fix.outputs.head && github.repository == 'kimtour/phone-cli'
+        working-directory: source/crates
+        run: |
+          cargo +1.94.1 fmt --all -- --check
+          cargo +1.94.1 test -p lusor-drivers -p lusor-format
+      - name: Check Samsung reference and evidence
+        if: steps.fix.outputs.head && github.repository == 'kimtour/lusor'
+        working-directory: source
+        run: |
+          ruby -ryaml -e 'abort unless YAML.load_file("skills/settings/SKILL.md")["name"] == "settings"'
+          python3 -m json.tool skills/settings/verification.json >/dev/null
+          test -s skills/settings/references/samsung-display.md
+  publish:
+    needs: check
+    if: needs.check.outputs.head != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.push.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - if: github.repository == 'kimtour/phone-cli'
+        run: rustup toolchain install 1.94.1 --profile minimal --component rustfmt
+      - name: Rebuild the same tree and fast-forward only the selected branch
+        id: push
+        env:
+          EXPECTED_HEAD: ${{ needs.check.outputs.head }}
+          TESTED_TREE: ${{ needs.check.outputs.tree }}
+          PUSH_TOKEN: ${{ github.token }}
+        run: python3 .github/lusor-repair.py publish
+  verify:
+    needs: [check, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - if: github.repository == 'kimtour/phone-cli'
+        run: rustup toolchain install 1.94.1 --profile minimal --component rustfmt
+      - name: Fetch and verify the remote revision
+        env:
+          NEW_HEAD: ${{ needs.publish.outputs.commit }}
+          TESTED_TREE: ${{ needs.check.outputs.tree }}
+        run: python3 .github/lusor-repair.py verify
