@@ -1,7 +1,7 @@
 name: Lusor repair
 on:
   schedule:
-    - cron: '58 * * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       proof:
